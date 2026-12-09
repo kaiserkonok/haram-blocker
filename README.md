@@ -173,6 +173,7 @@ helper/
   test_vision.py     image check accuracy on labeled photos
 tests/
   e2e_test.py        full browser test: music removal, lip sync, controls
+  e2e_lipsync_test.py measures lips vs. voice as seen and heard (flash + word)
   e2e_images_test.py full browser test: images covered from the first frame
   e2e_blocker_test.py full browser test: site blocking, unblocking, verses
 tools/
@@ -240,6 +241,7 @@ helper/.venv/bin/python helper/test_vision.py eval.json photos/
 
 # full browser tests (need Playwright and its Chromium)
 python tests/e2e_test.py music.mp3 speech.wav
+python tests/e2e_lipsync_test.py speech.wav   # also --webaudio, --early
 python tests/e2e_images_test.py eval.json photos/
 python tests/e2e_blocker_test.py
 

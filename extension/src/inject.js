@@ -162,9 +162,39 @@
         return Math.sqrt(s / buf.length);
       };
       const log = (window.__haramBlockerTest = window.__haramBlockerTest || []);
+      this.attachOnsetProbe();
       setInterval(() => {
         log.push({ id: this.id, t: performance.now(), ctxTime: this.ctx.currentTime, state: this.ctx.state, frozen: this.frozen, in: rms(aIn), out: rms(aOut) });
       }, 50);
+    }
+
+    // Test pages only: report the exact moment each sound starts (after at
+    // least 0.3 s of silence) as it reaches the speakers, so the lip-sync
+    // test can compare it with when the matching picture is shown.
+    async attachOnsetProbe() {
+      const code = `registerProcessor("hb-onset", class extends AudioWorkletProcessor {
+        constructor() { super(); this.quiet = 0; }
+        process(inputs) {
+          const ch = inputs[0] && inputs[0][0];
+          if (!ch) return true;
+          for (let i = 0; i < ch.length; i++) {
+            if (Math.abs(ch[i]) > 0.02) {
+              if (this.quiet >= 0.3 * sampleRate) this.port.postMessage((currentFrame + i) / sampleRate);
+              this.quiet = 0;
+            } else this.quiet++;
+          }
+          return true;
+        }
+      });`;
+      const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+      await this.ctx.audioWorklet.addModule(url);
+      const node = new AudioWorkletNode(this.ctx, "hb-onset", { numberOfOutputs: 0 });
+      origConnect.call(this.output, node);
+      const onsets = (window.__haramBlockerOnsets = window.__haramBlockerOnsets || []);
+      node.port.onmessage = (e) => {
+        const ts = this.ctx.getOutputTimestamp();
+        onsets.push({ id: this.id, speaker: ts.performanceTime + (e.data - ts.contextTime) * 1000 });
+      };
     }
 
     deliver(m) {
@@ -320,7 +350,7 @@
       this.vMuted = mutedDesc.get.call(el);
       this.virtual = false;
       this.selfEvents = 0; // volumechange events caused by our own writes
-      this.overlay = el instanceof HTMLVideoElement ? new Overlay(el) : null;
+      this.overlay = el instanceof HTMLVideoElement ? new Overlay(el, () => this.speakerDelayMs()) : null;
       liveHooks.add(this);
 
       el.addEventListener("loadstart", () => {
@@ -453,6 +483,15 @@
       this.applyVolume();
     }
 
+    // How long sound takes from the cleaner to the speakers (the browser's
+    // and the sound card's own buffering). The picture waits this much more
+    // than DELAY_SEC so lips match the voice as it is actually heard.
+    speakerDelayMs() {
+      const c = this.active().ctx;
+      const s = (c.baseLatency || 0) + (c.outputLatency || 0);
+      return Number.isFinite(s) ? Math.min(Math.max(s, 0), 0.5) * 1000 : 0;
+    }
+
     // The cleaner this element's sound currently goes through.
     active() {
       return this.route === "page" ? this.pagePipe : this.pipe;
@@ -559,6 +598,9 @@
   // "Stable Volume"), feed that graph from our context; its output is cleaned
   // by the page context's cleaner.
   AC.prototype.createMediaElementSource = function (el) {
+    // The page may take the element before it ever plays or loads (we
+    // usually hook it then). Hook it now so its picture is delayed too.
+    if (!ourContexts.has(this) && !hooked.has(el)) hook(el);
     const h = hooked.get(el);
     if (h && !ourContexts.has(this)) {
       try {
@@ -786,8 +828,9 @@
   // Lip sync: show the video DELAY_SEC late so it matches the delayed voice.
   // ------------------------------------------------------------------------
   class Overlay {
-    constructor(video) {
+    constructor(video, extraDelayMs) {
       this.video = video;
+      this.extraDelayMs = extraDelayMs; // speakers' own delay, see Hook
       this.enabled = false;
       this.frames = []; // { at: when to show (ms), cap: when captured (ms), bmp }
       this.hasImage = false; // canvas currently holds a picture
@@ -859,7 +902,7 @@
       const h = this.canvas.height;
       if (!w || !h) return;
       const cap = meta.expectedDisplayTime || now;
-      const at = cap + DELAY_SEC * 1000;
+      const at = cap + DELAY_SEC * 1000 + this.extraDelayMs();
       const box = this.fitRect();
       createImageBitmap(this.video, {
         resizeWidth: Math.max(1, Math.round(box.w)),
