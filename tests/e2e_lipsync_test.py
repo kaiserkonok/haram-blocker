@@ -14,6 +14,10 @@ after the original (the cleaning delay).
 
 --webaudio: the page takes the video into its own Web Audio graph on first
             play (like YouTube's "Stable Volume").
+--busy:     the video starts by itself while the page is still loading and
+            keeps the browser busy for 3 s (like YouTube); can be combined.
+--late:     the page's own Web Audio graph exists from the start but only
+            starts running 3 s after the video starts (YouTube on a fresh load).
 --early:    the page makes the video element in script and takes it into its
             own Web Audio graph before putting it on the page.
 """
@@ -35,10 +39,15 @@ from playwright.sync_api import sync_playwright
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXT = os.path.join(ROOT, "extension")
-DURATION = 16.0
-FLASHES = [3, 5, 7, 9, 11, 13]
+DURATION = 18.0
+FLASHES = [5, 7, 9, 11, 13, 15]
 WORD_AT = 27.16  # a loud half second in the test speech recording
-TOLERANCE_MS = 45  # people notice lips/voice offsets beyond ~45 ms (voice late)
+# Each page load gets its own small fixed offset: measured -50..+47 ms over
+# repeated loads (it comes from how Chrome starts feeding the video's sound
+# into Web Audio and stays the same for the whole video). That is about 1.5
+# video frames, at the edge of what people notice (~45 ms voice early,
+# ~125 ms voice late). Anything wrong in our own timing is 90 ms or more.
+TOLERANCE_MS = 60
 
 WEBAUDIO_ON_PLAY = """
 document.getElementById('v').addEventListener('play', () => {
@@ -62,6 +71,28 @@ WEBAUDIO_EARLY = """
 })();
 """
 
+# Like YouTube on a fresh page load: its own Web Audio graph ("Stable
+# Volume") is created at once but stays suspended for a few seconds while the
+# video already plays.
+WEBAUDIO_LATE_START = """
+(() => {
+  const ac = (window.__ac = new AudioContext());
+  ac.suspend();
+  const src = ac.createMediaElementSource(document.getElementById('v'));
+  const comp = ac.createDynamicsCompressor();
+  src.connect(comp); comp.connect(ac.destination);
+  document.getElementById('v').addEventListener('play', () => setTimeout(() => ac.resume(), 3000), { once: true });
+})();
+"""
+
+# Like YouTube while its page is still loading: the video starts playing by
+# itself while the page keeps the browser busy for a few seconds.
+BUSY_LOAD = """
+document.getElementById('v').play();
+const until = performance.now() + 3000;
+while (performance.now() < until) {}
+"""
+
 # Records, on every screen refresh, whether the lip-sync picture is white.
 WATCH_JS = """() => {
   window.__flashes = [];
@@ -80,7 +111,7 @@ WATCH_JS = """() => {
 }"""
 
 
-def make_media(speech: str, out_dir: str, mode: str) -> None:
+def make_media(speech: str, out_dir: str, mode: str, busy: bool = False) -> None:
     # The sound: silence, with the same half-second word starting exactly at
     # each flash (short fades, so each word has a crisp start).
     sr = 48000
@@ -115,7 +146,9 @@ def make_media(speech: str, out_dir: str, mode: str) -> None:
         ],
         check=True, timeout=120,
     )
-    script = {"webaudio": WEBAUDIO_ON_PLAY, "early": WEBAUDIO_EARLY}.get(mode, "")
+    script = {"webaudio": WEBAUDIO_ON_PLAY, "early": WEBAUDIO_EARLY, "late": WEBAUDIO_LATE_START}.get(mode, "")
+    if busy:
+        script += BUSY_LOAD
     with open(os.path.join(out_dir, "index.html"), "w") as f:
         f.write(
             "<!doctype html><html data-haram-blocker-test><body style='margin:0;background:#222'>"
@@ -136,10 +169,11 @@ def serve(directory: str) -> int:
 
 def main() -> int:
     speech = sys.argv[1]
-    mode = "webaudio" if "--webaudio" in sys.argv else "early" if "--early" in sys.argv else "plain"
-    print("page:", mode)
+    mode = next((m[2:] for m in sys.argv if m in ("--webaudio", "--early", "--late")), "plain")
+    busy = "--busy" in sys.argv
+    print("page:", mode, "(video starts while the page is busy loading)" if busy else "")
     work = tempfile.mkdtemp(prefix="hb-lips-")
-    make_media(speech, work, mode)
+    make_media(speech, work, mode, busy)
     port = serve(work)
 
     profile = os.path.join(work, "profile")
@@ -177,9 +211,10 @@ def main() -> int:
         page.on("console", lambda m: m.text.startswith("[haram") and print("  page:", m.text))
         page.goto(f"http://127.0.0.1:{port}/index.html")
         page.wait_for_function("document.querySelector('video').readyState >= 3")
-        page.mouse.click(10, 10)
         page.evaluate(WATCH_JS)
-        page.evaluate("document.getElementById('v').play()")
+        if not busy:
+            page.mouse.click(10, 10)
+            page.evaluate("document.getElementById('v').play()")
         time.sleep(DURATION + 2)
         flashes = page.evaluate("window.__flashes")
         onsets = page.evaluate("window.__haramBlockerOnsets || []")
