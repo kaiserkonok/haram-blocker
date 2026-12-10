@@ -36,6 +36,7 @@ function connectHelper() {
     native = chrome.runtime.connectNative(HOST);
   } catch (e) {
     helper = { state: "error", error: String(e) };
+    broadcastHelper();
     scheduleRetry();
     return;
   }
@@ -44,11 +45,22 @@ function connectHelper() {
     const err = chrome.runtime.lastError && chrome.runtime.lastError.message;
     native = null;
     helper = { state: "error", error: err || "The helper program stopped." };
+    broadcastHelper();
     imagesReady = null;
     for (const [, w] of imgWaiters) w.reject(new Error("helper stopped"));
     imgWaiters.clear();
     scheduleRetry();
   });
+}
+
+// Pages hold a starting video until its sound can be cleaned, so they need
+// to know whether the helper is ready.
+function broadcastHelper() {
+  for (const [, page] of pages) {
+    try {
+      page.port.postMessage({ t: "helper", state: helper.state });
+    } catch (e) {}
+  }
 }
 
 function scheduleRetry() {
@@ -75,6 +87,7 @@ function onHelperMessage(m) {
     if (imagesReadyResolve) imagesReadyResolve(!m.error);
   } else if (m.t === "status") {
     helper = m;
+    broadcastHelper();
     if (m.state === "ready") {
       retryMs = 2000;
       warmImages();
@@ -96,6 +109,7 @@ chrome.runtime.onConnect.addListener((port) => {
   const page = { port, tabId: port.sender && port.sender.tab ? port.sender.tab.id : -1, sids: new Set(), stats: null };
   pages.set(key, page);
   connectHelper();
+  port.postMessage({ t: "helper", state: helper.state });
 
   port.onMessage.addListener((m) => {
     if (m.t === "chunk") {

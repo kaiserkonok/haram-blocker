@@ -87,7 +87,8 @@
     if (!alive()) throw new Error("extension reloaded");
     bg = chrome.runtime.connect({ name: "page" });
     bg.onMessage.addListener((m) => {
-      if (m.t === "out" && main) {
+      if (m.t === "helper" && main) main.postMessage(m);
+      else if (m.t === "out" && main) {
         if (m.pcm) {
           const buf = fromB64(m.pcm);
           main.postMessage({ ...m, pcm: buf }, [buf]);
@@ -98,6 +99,7 @@
     });
     bg.onDisconnect.addListener(() => {
       bg = null;
+      if (main) main.postMessage({ t: "helper", state: "unknown" });
     });
     return bg;
   }
@@ -110,6 +112,8 @@
         background().postMessage(m);
       } else if (m.t === "stats") {
         background().postMessage(m);
+      } else if (m.t === "wantHelper") {
+        background(); // connecting makes the background report the helper's state
       } else if (m.t === "pageInfo") {
         const resolve = queries.get(m.qid);
         queries.delete(m.qid);

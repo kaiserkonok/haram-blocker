@@ -134,7 +134,7 @@ flowchart LR
 1. **Interception.** A content script runs before any page script and reroutes every media element and every Web Audio graph into a cleaner. Nothing can reach the speakers directly.
 2. **Streaming separation.** An `AudioWorklet` cuts the sound into 0.2 s pieces and sends them, through the extension, to a local Python helper. The helper runs the vocals model of [Demucs](https://github.com/adefossez/demucs) (`htdemucs_ft`) over a sliding 4 s window with 0.4 s of look-ahead, so every returned sample was separated with context on both sides. Seams are crossfaded.
 3. **Fixed-delay playback.** Each cleaned piece is tagged with the exact sample it belongs to and played 1.0 s after capture. Missing pieces play as silence. That fixed delay is what makes zero-leak possible.
-4. **Lip sync.** Video frames are captured with `requestVideoFrameCallback` and drawn 1.0 s late onto a canvas that sits over the video.
+4. **Lip sync.** Video frames are captured with `requestVideoFrameCallback` and drawn 1.0 s late onto a canvas that sits over the video. A starting video waits (held on its first picture) until its sound can be cleaned, so it never plays silently first.
 5. **Instant controls.** Pausing freezes the whole delay line, sound and picture together. Resuming continues from the buffer, so there's no wait. Switching videos drops the queue at once.
 
 ### Image hiding
@@ -241,7 +241,7 @@ helper/.venv/bin/python helper/test_vision.py eval.json photos/
 
 # full browser tests (need Playwright and its Chromium)
 python tests/e2e_test.py music.mp3 speech.wav
-python tests/e2e_lipsync_test.py speech.wav   # also --webaudio, --early
+python tests/e2e_lipsync_test.py speech.wav   # also --webaudio, --early, --late, --busy, --cold
 python tests/e2e_images_test.py eval.json photos/
 python tests/e2e_blocker_test.py
 

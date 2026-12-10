@@ -51,7 +51,15 @@ def main():
         sw.evaluate("chrome.storage.local.set({ channels: [null, { name: 'no id' }], sites: [null, 5] })")
         page = ctx.new_page()
         page.goto(URL, wait_until="domcontentloaded")
-        page.wait_for_function("document.querySelector('video') && document.querySelector('video').readyState >= 2", timeout=30000)
+        # (YouTube's page security forbids wait_for_function's string eval.)
+        t0 = time.time()
+        while not page.evaluate("() => { const v = document.querySelector('video'); return !!v && v.readyState >= 2; }"):
+            if time.time() - t0 > 30:
+                bot = page.evaluate("() => /not a bot/i.test(document.body.innerText)")
+                print("SKIPPED: YouTube asked this test browser to sign in to confirm it is not a bot"
+                      if bot else "FAIL: video never loaded")
+                return 2 if bot else 1
+            time.sleep(0.3)
         page.mouse.click(5, 400)
         for action in ("play", "pause", "play", "pause", "play"):
             page.evaluate(f"document.querySelector('video').{action}()")

@@ -35,6 +35,7 @@
   const MediaEl = HTMLMediaElement;
   const volumeDesc = Object.getOwnPropertyDescriptor(MediaEl.prototype, "volume");
   const mutedDesc = Object.getOwnPropertyDescriptor(MediaEl.prototype, "muted");
+  const rateDesc = Object.getOwnPropertyDescriptor(MediaEl.prototype, "playbackRate");
 
   const log = (...a) => console.debug("[haram-blocker]", ...a);
 
@@ -52,6 +53,17 @@
   window.postMessage({ __haramBlocker: "main-ready" }, "*");
 
   let settings = null; // { sites: [], channels: [{id, name}] }
+  let helperState = null; // the GPU helper: "starting" | "ready" | "error" | ...
+  let helperAskedAt = -1e9;
+  // Ask the extension for the helper's state (it then reports every change
+  // while connected). Asked again while a video waits, in case the
+  // connection was lost.
+  function askHelper() {
+    const now = performance.now();
+    if (now - helperAskedAt < 1000) return;
+    helperAskedAt = now;
+    bridge.postMessage({ t: "wantHelper" });
+  }
   let workletUrl = null;
   let workletSource = null;
   let resolveWorklet;
@@ -141,6 +153,7 @@
       this.node = node;
       origConnect.call(this.input, this.bypassed ? this.output : node);
       if (document.documentElement.hasAttribute("data-haram-blocker-test")) this.attachTestProbe();
+      updateAllHolds(); // a video waiting for this cleaner can start now
     }
 
     // Test pages only: record input/output loudness so automated tests can
@@ -351,12 +364,24 @@
       this.virtual = false;
       this.selfEvents = 0; // volumechange events caused by our own writes
       this.overlay = el instanceof HTMLVideoElement ? new Overlay(el, () => this.speakerDelayMs()) : null;
+      // Start gate: a starting video waits (held still, see updateHold)
+      // until its sound can be cleaned, so it never plays without sound.
+      this.vRate = rateDesc.get.call(el); // playback speed as the page set it
+      this.held = false;
+      this.holdSince = 0;
+      this.started = false; // sound has been ready since this video started
+      this.selfRates = 0; // ratechange events caused by our own writes
       liveHooks.add(this);
+      askHelper();
 
       el.addEventListener("loadstart", () => {
         // New video in this element (e.g. next reel): drop everything queued
         // from the previous one instantly, start cleaned, re-check allowed list.
         this.waiting = false;
+        // A new video starts through the start gate again. (Loading may
+        // reset the speed to the default; while held, the real speed is ours.)
+        this.started = false;
+        if (!this.held) this.vRate = rateDesc.get.call(el);
         // YouTube Shorts reuses one <video> for every reel: drop the previous
         // reel's queued picture too, so it disappears the instant you scroll.
         if (this.overlay) this.overlay.flush();
@@ -497,14 +522,50 @@
       return this.route === "page" ? this.pagePipe : this.pipe;
     }
 
-    // Frozen while paused or buffering. At the natural end of a video we
-    // don't freeze, so the last second still plays out.
+    // Frozen while paused, buffering or held at the start gate. At the
+    // natural end of a video we don't freeze, so the last second still plays.
     shouldFreeze() {
       const el = this.el;
-      return (el.paused && !el.ended) || this.waiting;
+      return (el.paused && !el.ended) || this.waiting || this.held;
+    }
+
+    // Start gate. When a video starts with sound, its sound must be ready to
+    // be cleaned (helper ready, cleaner loaded) before it moves; until then
+    // it is held on its first picture at speed 0 (the page still sees it
+    // playing, at its own speed). Once started, it is never held again until
+    // a new video loads: later trouble only means silence, as before.
+    // If the helper is broken, or 20 s pass, it plays (silent) rather than
+    // stay stuck; the menu then shows what is wrong.
+    updateHold() {
+      const el = this.el;
+      let hold = false;
+      if (!this.started && this.mode === "clean" && !el.paused && !el.muted && el.volume > 0) {
+        const ready = helperState === "ready" && !!(this.active() && this.active().node);
+        const broken = helperState === "error" || (this.held && performance.now() - this.holdSince > 20000);
+        if (ready || broken) this.started = true;
+        else {
+          hold = true;
+          askHelper();
+        }
+      }
+      if (hold !== this.held) {
+        this.held = hold;
+        if (hold) this.holdSince = performance.now();
+      }
+      // Always make the real speed match (loading a video may reset it).
+      const r = hold ? 0 : this.vRate;
+      if (rateDesc.get.call(el) !== r) {
+        this.selfRates++;
+        try {
+          rateDesc.set.call(el, r);
+        } catch (e) {
+          this.selfRates--;
+        }
+      }
     }
 
     updateFreeze() {
+      this.updateHold();
       if (this.mode !== "clean") return;
       const on = this.shouldFreeze();
       this.active().freeze(on);
@@ -654,6 +715,52 @@
     },
   });
 
+  // Playback speed: the page sees the speed it set, even while a starting
+  // video is held at speed 0 (see Hook.updateHold).
+  Object.defineProperty(MediaEl.prototype, "playbackRate", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const h = hooked.get(this);
+      return h ? h.vRate : rateDesc.get.call(this);
+    },
+    set(v) {
+      const h = hooked.get(this);
+      if (!h) return rateDesc.set.call(this, v);
+      if (!h.held) {
+        rateDesc.set.call(this, v); // throws on invalid values, like the original
+        h.vRate = rateDesc.get.call(this);
+        return;
+      }
+      const n = Number(v);
+      if (!Number.isFinite(n)) return rateDesc.set.call(this, v); // throws
+      if (n === h.vRate) return;
+      h.vRate = n;
+      setTimeout(() => this.dispatchEvent(new Event("ratechange")), 0);
+    },
+  });
+
+  function updateAllHolds() {
+    for (const h of liveHooks) {
+      try {
+        h.updateFreeze();
+      } catch (e) {
+        log("hold update failed", e);
+      }
+    }
+  }
+
+  // Our own speed changes: hide them from the page.
+  function onRateEvent(e) {
+    if (!e.isTrusted) return;
+    const h = hooked.get(e.composedPath()[0]);
+    if (h && h.selfRates > 0) {
+      h.selfRates--;
+      e.stopImmediatePropagation();
+    }
+  }
+  window.addEventListener("ratechange", onRateEvent, true);
+
   // Runs before any page listener (capture, registered first).
   function onVolumeEvent(e) {
     if (!e.isTrusted) return;
@@ -667,7 +774,10 @@
   }
 
   function watch(root) {
-    if (root !== document) root.addEventListener("volumechange", onVolumeEvent, true);
+    if (root !== document) {
+      root.addEventListener("volumechange", onVolumeEvent, true);
+      root.addEventListener("ratechange", onRateEvent, true);
+    }
     for (const ev of ["loadstart", "play", "playing", "loadedmetadata", "canplay"]) {
       root.addEventListener(ev, (e) => hook(e.target), true);
     }
@@ -695,6 +805,10 @@
           mode: h.mode,
           frozen: h._pipe ? h._pipe.frozen : null,
           paused: h.el.paused,
+          held: h.held,
+          started: h.started,
+          helper: helperState,
+          time: h.el.currentTime,
           src: (h.el.currentSrc || "").slice(0, 40),
         })),
       })
@@ -1047,6 +1161,9 @@
     if (m.t === "out") {
       const p = pipelineById.get(m.sid);
       if (p) p.deliver(m);
+    } else if (m.t === "helper") {
+      helperState = m.state;
+      updateAllHolds();
     } else if (m.t === "config") {
       const first = !workletUrl;
       settings = cleanSettings(m.settings);

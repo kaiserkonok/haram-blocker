@@ -18,6 +18,10 @@ after the original (the cleaning delay).
             keeps the browser busy for 3 s (like YouTube); can be combined.
 --late:     the page's own Web Audio graph exists from the start but only
             starts running 3 s after the video starts (YouTube on a fresh load).
+--cold:     the page opens and the video starts by itself before the GPU
+            helper is ready (like right after Chrome starts). The video must
+            wait for its sound: every word heard, in step, nothing skipped,
+            and the page must not see it paused or slowed.
 --early:    the page makes the video element in script and takes it into its
             own Web Audio graph before putting it on the page.
 """
@@ -93,6 +97,19 @@ const until = performance.now() + 3000;
 while (performance.now() < until) {}
 """
 
+# Starts by itself at once; records what the page itself sees meanwhile.
+COLD_START = """
+const v = document.getElementById('v');
+window.__seen = { pauses: 0, ratechanges: 0, rates: [], moved: null, t0: performance.now() };
+v.addEventListener('pause', () => { if (!v.ended) __seen.pauses++; });  // a video that ends also reports a pause
+v.addEventListener('ratechange', () => __seen.ratechanges++);
+setInterval(() => {
+  if (!__seen.rates.includes(v.playbackRate)) __seen.rates.push(v.playbackRate);
+  if (__seen.moved === null && v.currentTime > 0.1) __seen.moved = performance.now() - __seen.t0;
+}, 20);
+v.play();
+"""
+
 # Records, on every screen refresh, whether the lip-sync picture is white.
 WATCH_JS = """() => {
   window.__flashes = [];
@@ -111,7 +128,7 @@ WATCH_JS = """() => {
 }"""
 
 
-def make_media(speech: str, out_dir: str, mode: str, busy: bool = False) -> None:
+def make_media(speech: str, out_dir: str, mode: str, busy: bool = False, flashes=FLASHES, cold=False) -> None:
     # The sound: silence, with the same half-second word starting exactly at
     # each flash (short fades, so each word has a crisp start).
     sr = 48000
@@ -125,7 +142,7 @@ def make_media(speech: str, out_dir: str, mode: str, busy: bool = False) -> None
     word[:ramp] *= np.linspace(0, 1, ramp)
     word[-ramp * 10:] *= np.linspace(1, 0, ramp * 10)
     track = np.zeros(int(DURATION * sr), dtype="float32")
-    for f in FLASHES:
+    for f in flashes:
         track[int(f * sr):int(f * sr) + len(word)] = word
     wav = os.path.join(out_dir, "words.wav")
     with wave.open(wav, "wb") as w:
@@ -133,7 +150,7 @@ def make_media(speech: str, out_dir: str, mode: str, busy: bool = False) -> None
         w.setsampwidth(2)
         w.setframerate(sr)
         w.writeframes((np.clip(track, -1, 1) * 32767).astype("<i2").tobytes())
-    flash = "+".join(f"between(t,{f},{f}+0.1)" for f in FLASHES)
+    flash = "+".join(f"between(t,{f},{f}+0.1)" for f in flashes)
     subprocess.run(
         [
             "ffmpeg", "-loglevel", "error", "-y", "-nostdin",
@@ -149,6 +166,8 @@ def make_media(speech: str, out_dir: str, mode: str, busy: bool = False) -> None
     script = {"webaudio": WEBAUDIO_ON_PLAY, "early": WEBAUDIO_EARLY, "late": WEBAUDIO_LATE_START}.get(mode, "")
     if busy:
         script += BUSY_LOAD
+    if cold:
+        script += COLD_START
     with open(os.path.join(out_dir, "index.html"), "w") as f:
         f.write(
             "<!doctype html><html data-haram-blocker-test><body style='margin:0;background:#222'>"
@@ -173,7 +192,11 @@ def main() -> int:
     busy = "--busy" in sys.argv
     print("page:", mode, "(video starts while the page is busy loading)" if busy else "")
     work = tempfile.mkdtemp(prefix="hb-lips-")
-    make_media(speech, work, mode, busy)
+    cold = "--cold" in sys.argv
+    # Cold start: one more flash and word right at the start, which must not
+    # be skipped while the video waits for its sound.
+    expected = [0.5] + FLASHES if cold else FLASHES
+    make_media(speech, work, mode, busy, expected, cold)
     port = serve(work)
 
     profile = os.path.join(work, "profile")
@@ -201,7 +224,7 @@ def main() -> int:
         )
         sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
         t0 = time.time()
-        while sw.evaluate("helper").get("state") != "ready":
+        while not cold and sw.evaluate("helper").get("state") != "ready":
             if time.time() - t0 > 60:
                 print("helper failed")
                 return 1
@@ -212,13 +235,20 @@ def main() -> int:
 
         page = ctx.new_page()
         page.on("console", lambda m: m.text.startswith("[haram") and print("  page:", m.text))
+        if cold:
+            page.add_init_script(WATCH_JS.replace("() => {", "(() => { addEventListener('DOMContentLoaded', () => {", 1) + "); })();")
         page.goto(f"http://127.0.0.1:{port}/index.html")
-        page.wait_for_function("document.querySelector('video').readyState >= 3")
-        page.evaluate(WATCH_JS)
-        if not busy:
+        if cold:
+            helper_at = sw.evaluate("helper.state")
+            print("helper when the video started:", helper_at)
+        page.wait_for_function("document.querySelector('video').readyState >= 2")
+        if not cold:
+            page.evaluate(WATCH_JS)
+        if not busy and not cold:
             page.mouse.click(10, 10)
             page.evaluate("document.getElementById('v').play()")
-        time.sleep(DURATION + 2)
+        time.sleep(DURATION + (12 if cold else 2))
+        seen = page.evaluate("window.__seen || null")
         flashes = page.evaluate("window.__flashes")
         onsets = page.evaluate("window.__haramBlockerOnsets || []")
         latency = page.evaluate(
@@ -231,7 +261,7 @@ def main() -> int:
     for o in onsets:
         by_id.setdefault(o["id"], []).append(o["speaker"])
     words = max(by_id.values(), key=len) if by_id else []
-    print(f"flashes shown: {len(flashes)}, words heard: {len(words)}  (expected {len(FLASHES)} each)")
+    print(f"flashes shown: {len(flashes)}, words heard: {len(words)}  (expected {len(expected)} each)")
     if mode != "plain":
         print(f"page audio context latency (base, output): {latency}")
 
@@ -244,12 +274,23 @@ def main() -> int:
     for o in offsets:
         print(f"  voice minus picture: {o:+6.1f} ms")
     gaps = [b - a for a, b in zip(words, words[1:])]
-    ok = len(flashes) >= len(FLASHES) - 1 and len(offsets) >= len(FLASHES) - 1
+    spacing = [(b - a) * 1000 for a, b in zip(expected, expected[1:])]
+    if cold:
+        # Nothing may be skipped, and the page must not notice the wait.
+        print(f"video started moving {seen['moved']:.0f} ms after it was told to play; "
+              f"page saw pauses={seen['pauses']} speed changes={seen['ratechanges']} speeds={seen['rates']}")
+        ok = len(flashes) == len(expected) and len(words) == len(expected) and len(offsets) == len(expected)
+        ok &= seen["pauses"] == 0 and seen["ratechanges"] == 0 and seen["rates"] == [1]
+    else:
+        ok = len(flashes) >= len(expected) - 1 and len(offsets) >= len(expected) - 1
     if offsets:
         med = statistics.median(offsets)
         print(f"median: {med:+.1f} ms (positive = voice late)")
         ok &= -TOLERANCE_MS < med < TOLERANCE_MS
-    ok &= all(abs(g - 2000) < 30 for g in gaps)  # the words keep their rhythm
+    if len(gaps) == len(spacing):
+        ok &= all(abs(g - e) < 30 for g, e in zip(gaps, spacing))  # the words keep their rhythm
+    else:
+        ok &= all(abs(g - 2000) < 30 for g in gaps if g < 3000)
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
