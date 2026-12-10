@@ -149,7 +149,7 @@ def main():
         sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
         # Wait for the extension's first-run setup (it stores default
         # settings), then choose "I am a man".
-        while not sw.evaluate("chrome.storage.local.get('lipSync').then((v) => 'lipSync' in v)"):
+        while not sw.evaluate("chrome.storage.local.get('blockAdult').then((v) => 'blockAdult' in v)"):
             time.sleep(0.1)
         sw.evaluate("chrome.storage.local.set({ imageMode: 'male' })")
         t0 = time.time()

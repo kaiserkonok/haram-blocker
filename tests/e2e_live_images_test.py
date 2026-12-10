@@ -41,7 +41,7 @@ def main():
             args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"],
             viewport={"width": 1400, "height": 1000})
         sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
-        while not sw.evaluate("chrome.storage.local.get('lipSync').then((v) => 'lipSync' in v)"):
+        while not sw.evaluate("chrome.storage.local.get('blockAdult').then((v) => 'blockAdult' in v)"):
             time.sleep(0.1)
         sw.evaluate("chrome.storage.local.set({ imageMode: 'male' })")
         while not sw.evaluate("helper.state === 'ready' && !!imagesReady"):

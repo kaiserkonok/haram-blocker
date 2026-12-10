@@ -1,7 +1,6 @@
 const DEFAULTS = {
   sites: [],
   channels: [],
-  lipSync: true,
   imageMode: "off",
   imageLevel: "strict",
   imageStyle: "color",
@@ -42,8 +41,6 @@ async function render() {
     $("toggleChannel").textContent = chOn ? "Stop allowing" : "Allow channel";
   }
 
-  $("lipSync").checked = s.lipSync;
-  $("lipSyncOff").hidden = s.lipSync;
   $("imageMode").value = s.imageMode;
   $("imageStyleRow").hidden = s.imageMode === "off";
   for (const r of document.querySelectorAll('input[name="imageStyle"]')) r.checked = r.value === s.imageStyle;
@@ -207,10 +204,6 @@ $("toggleChannel").onclick = async () => {
   render();
 };
 
-$("lipSync").onchange = (e) => {
-  $("lipSyncOff").hidden = e.target.checked;
-  chrome.storage.local.set({ lipSync: e.target.checked });
-};
 $("imageMode").onchange = async (e) => {
   await chrome.storage.local.set({ imageMode: e.target.value });
   render();

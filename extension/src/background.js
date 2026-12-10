@@ -6,7 +6,6 @@ const HOST = "com.haram_blocker.cleaner";
 const DEFAULTS = {
   sites: [],
   channels: [],
-  lipSync: true,
   imageMode: "off", // "off" | "male" (hide women) | "female" (hide men)
   imageStyle: "color", // "color" | "blur"
   imageLevel: "strict", // "strict" (fewest leaks) | "balanced" (hides fewer harmless images)
@@ -781,6 +780,8 @@ async function repairSettings() {
   const have = await chrome.storage.local.get(null);
   const fix = {};
   for (const [k, v] of Object.entries(DEFAULTS)) if (!(k in have)) fix[k] = v;
+  // Lip sync used to be a switch; it is always on now.
+  if ("lipSync" in have) await chrome.storage.local.remove("lipSync");
   if (Array.isArray(have.channels)) {
     const good = have.channels.filter((c) => c && typeof c.id === "string" && c.id);
     if (good.length !== have.channels.length) fix.channels = good;

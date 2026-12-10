@@ -206,6 +206,9 @@ def main() -> int:
                 print("helper failed")
                 return 1
             time.sleep(0.5)
+        # Like the user's saved settings from when lip sync was a switch that
+        # got turned off: it must have no effect now.
+        sw.evaluate("chrome.storage.local.set({ lipSync: false })")
 
         page = ctx.new_page()
         page.on("console", lambda m: m.text.startswith("[haram") and print("  page:", m.text))

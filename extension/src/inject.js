@@ -51,7 +51,7 @@
   });
   window.postMessage({ __haramBlocker: "main-ready" }, "*");
 
-  let settings = null; // { sites: [], channels: [{id, name}], lipSync: bool }
+  let settings = null; // { sites: [], channels: [{id, name}] }
   let workletUrl = null;
   let workletSource = null;
   let resolveWorklet;
@@ -531,7 +531,8 @@
         if (force) this.pagePipe.flush();
       }
       this.updateFreeze();
-      if (this.overlay) this.overlay.setEnabled(mode === "clean" && (!settings || settings.lipSync));
+      // Lip sync is always on: whenever the voice is delayed, so is the picture.
+      if (this.overlay) this.overlay.setEnabled(mode === "clean");
     }
 
     refresh() {
@@ -720,7 +721,6 @@
       channels: (Array.isArray(s.channels) ? s.channels : []).filter(
         (c) => c && typeof c.id === "string" && c.id
       ),
-      lipSync: s.lipSync !== false,
     };
   }
 

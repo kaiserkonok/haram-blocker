@@ -37,7 +37,7 @@
   window.postMessage({ __haramBlocker: "hello" }, "*");
 
   // ---- Settings
-  const DEFAULTS = { sites: [], channels: [], lipSync: true };
+  const DEFAULTS = { sites: [], channels: [] };
   async function sendConfig() {
     if (!main || !alive()) return;
     try {
@@ -58,7 +58,7 @@
     const stored = await chrome.storage.local.get(DEFAULTS);
     main.postMessage({
       t: "config",
-      settings: { sites: stored.sites, channels: stored.channels, lipSync: stored.lipSync },
+      settings: { sites: stored.sites, channels: stored.channels },
       workletUrl: WORKLET_URL,
       workletSource,
     });

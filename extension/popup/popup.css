@@ -10,7 +10,6 @@ h1 { font-size: 16px; margin: 0 0 10px; }
 .between { justify-content: space-between; }
 .label { font-weight: 600; margin: 4px 0; }
 .muted { color: var(--muted); font-size: 12px; }
-.warnText { color: var(--warn); font-size: 12px; font-weight: 600; }
 .mono { font-family: ui-monospace, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
 .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
